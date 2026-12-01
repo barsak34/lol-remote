@@ -518,17 +518,18 @@ namespace LoLRemote
                     {
                         int localCellId = Convert.ToInt32(session["localPlayerCellId"]);
                         bool isMyTurn = false;
+                        bool isMyBanTurn = false;
                         var actions = ExtractAllActions(session.ContainsKey("actions") ? session["actions"] : null);
 
                         foreach (var act in actions)
                         {
                             if (Convert.ToInt32(act["actorCellId"]) == localCellId &&
-                                act.ContainsKey("type") && act["type"] != null && act["type"].ToString() == "pick" &&
                                 !Convert.ToBoolean(act["completed"]) &&
                                 act.ContainsKey("isInProgress") && Convert.ToBoolean(act["isInProgress"]))
                             {
-                                isMyTurn = true;
-                                break;
+                                string actType = act.ContainsKey("type") && act["type"] != null ? act["type"].ToString() : "";
+                                if (actType == "pick") isMyTurn = true;
+                                if (actType == "ban") isMyBanTurn = true;
                             }
                         }
 
@@ -536,6 +537,7 @@ namespace LoLRemote
                         {
                             { "localPlayerCellId", localCellId },
                             { "isMyTurn", isMyTurn },
+                            { "isMyBanTurn", isMyBanTurn },
                             { "hasSession", true }
                         };
 
@@ -620,6 +622,24 @@ namespace LoLRemote
                             int championId = Convert.ToInt32(data["championId"]);
                             string name = data.ContainsKey("championName") && data["championName"] != null ? data["championName"].ToString() : championId.ToString();
                             HoverChampion(championId, name);
+                        }
+                        else if (subEvent == "BAN_CHAMPION" && data != null)
+                        {
+                            int championId = Convert.ToInt32(data["championId"]);
+                            string name = data.ContainsKey("championName") && data["championName"] != null ? data["championName"].ToString() : championId.ToString();
+                            Log("[Orden Recibida Celular] BANEAR CAMPEÓN: " + name + " (ID: " + championId + ")...", Color.FromArgb(232, 64, 87));
+                            BanChampion(championId, name);
+                        }
+                        else if (subEvent == "GET_RECOMMENDED_RUNES" && data != null)
+                        {
+                            int championId = Convert.ToInt32(data["championId"]);
+                            SendRecommendedRunes(championId);
+                        }
+                        else if (subEvent == "APPLY_RUNE_PAGE" && data != null)
+                        {
+                            int championId = Convert.ToInt32(data["championId"]);
+                            int pageIndex = data.ContainsKey("pageIndex") ? Convert.ToInt32(data["pageIndex"]) : 0;
+                            ApplyRunePage(championId, pageIndex);
                         }
                     }
                 }
@@ -818,6 +838,175 @@ namespace LoLRemote
             {
                 Log("[Error LockChampion] " + ex.Message, Color.FromArgb(232, 64, 87));
                 SendActionResult("LOCK_CHAMPION", false, "Error en el cliente de LoL: " + ex.Message);
+            }
+        }
+
+        private static void BanChampion(int championId, string champName)
+        {
+            try
+            {
+                var session = LcuGet("/lol-champ-select/v1/session");
+                if (session == null)
+                {
+                    SendActionResult("BAN_CHAMPION", false, "No estás en selección de campeón.");
+                    return;
+                }
+
+                int localCellId = Convert.ToInt32(session["localPlayerCellId"]);
+                var actions = ExtractAllActions(session.ContainsKey("actions") ? session["actions"] : null);
+
+                int banActionId = -1;
+                foreach (var act in actions)
+                {
+                    if (Convert.ToInt32(act["actorCellId"]) == localCellId &&
+                        act.ContainsKey("type") && act["type"] != null && act["type"].ToString() == "ban" &&
+                        !Convert.ToBoolean(act["completed"]) &&
+                        act.ContainsKey("isInProgress") && Convert.ToBoolean(act["isInProgress"]))
+                    {
+                        banActionId = Convert.ToInt32(act["id"]);
+                        break;
+                    }
+                }
+
+                if (banActionId == -1)
+                {
+                    Log("[Aviso Ban] No es tu turno de baneo o ya baneaste.", Color.FromArgb(232, 64, 87));
+                    SendActionResult("BAN_CHAMPION", false, "No es tu turno de baneo en este momento.");
+                    return;
+                }
+
+                int sc; string resText;
+                var banBody = "{\"championId\":" + championId + ",\"completed\":true}";
+                bool banned = LcuTryRequest("PATCH", "/lol-champ-select/v1/session/actions/" + banActionId, banBody, out sc, out resText);
+
+                if (!banned)
+                {
+                    LcuTryRequest("PATCH", "/lol-champ-select/v1/session/actions/" + banActionId, "{\"championId\":" + championId + "}", out sc, out resText);
+                    banned = LcuTryRequest("POST", "/lol-champ-select/v1/session/actions/" + banActionId + "/complete", "{}", out sc, out resText);
+                }
+
+                if (banned)
+                {
+                    Log(">>> [BAN ÉXITO] ¡" + champName + " baneado!", Color.FromArgb(232, 64, 87));
+                    SendActionResult("BAN_CHAMPION", true, "¡" + champName + " baneado con éxito!");
+                }
+                else
+                {
+                    Log("[Error Ban] LCU respondió " + sc + ": " + resText, Color.FromArgb(232, 64, 87));
+                    SendActionResult("BAN_CHAMPION", false, "No se pudo banear a " + champName + ".");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("[Error BanChampion] " + ex.Message, Color.FromArgb(232, 64, 87));
+                SendActionResult("BAN_CHAMPION", false, "Error al banear: " + ex.Message);
+            }
+        }
+
+        private static List<object> FetchRecommendedPagesForChamp(int championId)
+        {
+            var pages = LcuGetList("/lol-perks/v1/recommended-pages?championId=" + championId);
+            if (pages != null && pages.Count > 0) return pages;
+
+            var grid = LcuGetList("/lol-champ-select/v1/grid-recommendations");
+            if (grid != null && grid.Count > 0)
+            {
+                var first = grid[0] as Dictionary<string, object>;
+                if (first != null && first.ContainsKey("recommendedPerkPages"))
+                {
+                    var arr = first["recommendedPerkPages"] as object[];
+                    if (arr != null && arr.Length > 0) return new List<object>(arr);
+                }
+            }
+            return new List<object>();
+        }
+
+        private static void SendRecommendedRunes(int championId)
+        {
+            try
+            {
+                var pages = FetchRecommendedPagesForChamp(championId);
+                var summaryList = new List<Dictionary<string, object>>();
+
+                int count = Math.Min(3, pages.Count);
+                for (int i = 0; i < count; i++)
+                {
+                    var p = pages[i] as Dictionary<string, object>;
+                    if (p == null) continue;
+
+                    string name = p.ContainsKey("name") && p["name"] != null ? p["name"].ToString() : ("Página " + (i + 1));
+                    int primaryStyleId = p.ContainsKey("primaryStyleId") ? Convert.ToInt32(p["primaryStyleId"]) : 0;
+                    int subStyleId = p.ContainsKey("subStyleId") ? Convert.ToInt32(p["subStyleId"]) : 0;
+
+                    summaryList.Add(new Dictionary<string, object>
+                    {
+                        { "index", i },
+                        { "name", name },
+                        { "primaryStyleId", primaryStyleId },
+                        { "subStyleId", subStyleId }
+                    });
+                }
+
+                var payload = new Dictionary<string, object>
+                {
+                    { "type", "broadcast" },
+                    { "event", "RECOMMENDED_RUNES" },
+                    { "payload", new Dictionary<string, object>
+                        {
+                            { "championId", championId },
+                            { "pages", summaryList }
+                        }
+                    }
+                };
+                var frame = new Dictionary<string, object>
+                {
+                    { "topic", _channelTopic },
+                    { "event", "broadcast" },
+                    { "payload", payload },
+                    { "ref", null }
+                };
+                ThreadPool.QueueUserWorkItem((s) => { SendWsJson(frame).Wait(); });
+                Log("[Runas] Enviadas " + summaryList.Count + " páginas recomendadas al celular.", Color.FromArgb(10, 200, 185));
+            }
+            catch (Exception ex)
+            {
+                Log("[Error Runas] " + ex.Message, Color.FromArgb(232, 64, 87));
+            }
+        }
+
+        private static void ApplyRunePage(int championId, int pageIndex)
+        {
+            try
+            {
+                var pages = FetchRecommendedPagesForChamp(championId);
+                if (pages.Count == 0 || pageIndex < 0 || pageIndex >= pages.Count)
+                {
+                    SendActionResult("APPLY_RUNE_PAGE", false, "No se encontraron runas recomendadas para este campeón.");
+                    return;
+                }
+
+                var chosen = pages[pageIndex] as Dictionary<string, object>;
+                string runeName = chosen != null && chosen.ContainsKey("name") && chosen["name"] != null
+                    ? chosen["name"].ToString()
+                    : ("Página " + (pageIndex + 1));
+
+                int sc; string resText;
+                bool ok = LcuTryRequest("POST", "/lol-perks/v1/currentpage", Serializer.Serialize(pages[pageIndex]), out sc, out resText);
+                if (ok)
+                {
+                    Log("✓ Runa aplicada: " + runeName, Color.FromArgb(37, 187, 132));
+                    SendActionResult("APPLY_RUNE_PAGE", true, "¡Runa \"" + runeName + "\" aplicada!");
+                }
+                else
+                {
+                    Log("[Aviso Runas] Error " + sc + ": " + resText, Color.FromArgb(232, 64, 87));
+                    SendActionResult("APPLY_RUNE_PAGE", false, "No se pudo aplicar la runa.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("[Error ApplyRunePage] " + ex.Message, Color.FromArgb(232, 64, 87));
+                SendActionResult("APPLY_RUNE_PAGE", false, "Error al aplicar runas.");
             }
         }
 

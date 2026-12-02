@@ -508,6 +508,16 @@ namespace LoLRemote
                 catch { }
             }
 
+            object matchmakingSearch = null;
+            if (phase == "Matchmaking")
+            {
+                try
+                {
+                    matchmakingSearch = LcuGet("/lol-matchmaking/v1/search");
+                }
+                catch { }
+            }
+
             object champSelect = null;
             if (phase == "ChampSelect")
             {
@@ -572,6 +582,7 @@ namespace LoLRemote
                         { "summoner", _cachedSummoner },
                         { "phase", phase },
                         { "readyCheck", readyCheck },
+                        { "matchmakingSearch", matchmakingSearch },
                         { "champSelect", champSelect },
                         { "timestamp", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
                     }
@@ -609,6 +620,16 @@ namespace LoLRemote
                         {
                             Log("[Orden Recibida Celular] ACEPTAR PARTIDA...", Color.FromArgb(200, 170, 110));
                             AcceptMatch();
+                        }
+                        else if (subEvent == "START_QUEUE")
+                        {
+                            Log("[Orden Recibida Celular] BUSCAR PARTIDA...", Color.FromArgb(10, 200, 185));
+                            StartQueue();
+                        }
+                        else if (subEvent == "CANCEL_QUEUE")
+                        {
+                            Log("[Orden Recibida Celular] CANCELAR COLA...", Color.FromArgb(200, 170, 110));
+                            CancelQueue();
                         }
                         else if (subEvent == "LOCK_CHAMPION" && data != null)
                         {
@@ -669,6 +690,49 @@ namespace LoLRemote
                 Log("[Aviso] No se pudo aceptar: " + ex.Message, Color.FromArgb(232, 64, 87));
                 SendActionResult("ACCEPT_MATCH", false, "No hay partida activa para aceptar en este momento.");
             }
+        }
+
+        private static void StartQueue()
+        {
+            try
+            {
+                int sc; string resp;
+                bool ok = LcuTryRequest("POST", "/lol-lobby/v2/lobby/matchmaking/search", "{}", out sc, out resp);
+                if (ok)
+                {
+                    Log(">>> [ÉXITO] ¡Buscando partida!", Color.FromArgb(10, 200, 185));
+                    SendActionResult("START_QUEUE", true, "¡Buscando partida!");
+                }
+                else
+                {
+                    Log("[Aviso] No se pudo buscar partida (status " + sc + "): " + resp, Color.FromArgb(232, 64, 87));
+                    SendActionResult("START_QUEUE", false, "Abre una sala/lobby en LoL primero para buscar partida.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("[Error StartQueue] " + ex.Message, Color.FromArgb(232, 64, 87));
+                SendActionResult("START_QUEUE", false, "No se pudo iniciar la búsqueda.");
+            }
+        }
+
+        private static void CancelQueue()
+        {
+            try
+            {
+                int sc; string resp;
+                bool ok = LcuTryRequest("DELETE", "/lol-lobby/v2/lobby/matchmaking/search", null, out sc, out resp);
+                if (ok)
+                {
+                    Log(">>> [Cola Cancelada]", Color.FromArgb(200, 170, 110));
+                    SendActionResult("CANCEL_QUEUE", true, "Búsqueda cancelada.");
+                }
+                else
+                {
+                    SendActionResult("CANCEL_QUEUE", false, "No se pudo cancelar la búsqueda.");
+                }
+            }
+            catch { }
         }
 
         private static void HoverChampion(int championId, string champName)

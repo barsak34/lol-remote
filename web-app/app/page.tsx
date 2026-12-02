@@ -33,6 +33,11 @@ interface GameState {
     timer: number;
     playerResponse: string;
   } | null;
+  matchmakingSearch?: {
+    timeInQueue?: number;
+    estimatedQueueTime?: number;
+    searchState?: string;
+  } | null;
   champSelect?: {
     localPlayerCellId: number;
     isMyTurn: boolean;
@@ -79,6 +84,7 @@ export default function HomePage() {
   const [activeView, setActiveView] = useState<'lobby' | 'champSelect'>('lobby');
   const [isAccepting, setIsAccepting] = useState(false);
   const [isActing, setIsActing] = useState(false);
+  const [queueSeconds, setQueueSeconds] = useState(0);
 
   // Runas recomendadas (3 opciones)
   const [showRunes, setShowRunes] = useState(false);
@@ -220,6 +226,12 @@ export default function HomePage() {
         setRuneOptions([]);
       }
 
+      if (state.phase === 'Matchmaking' && typeof state.matchmakingSearch?.timeInQueue === 'number') {
+        setQueueSeconds(Math.floor(state.matchmakingSearch.timeInQueue));
+      } else if (state.phase !== 'Matchmaking') {
+        setQueueSeconds(0);
+      }
+
       prevPhase.current = state.phase;
     });
 
@@ -282,6 +294,46 @@ export default function HomePage() {
   const isChampSelect = gameState.phase === 'ChampSelect';
   const isMyBanTurn = Boolean(gameState.champSelect?.isMyBanTurn);
   const isMyPickTurn = Boolean(gameState.champSelect?.isMyTurn);
+
+  // Contador de cola en tiempo real cada segundo
+  useEffect(() => {
+    if (gameState.phase !== 'Matchmaking') return;
+    const interval = setInterval(() => {
+      setQueueSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [gameState.phase]);
+
+  const formatQueueTime = (totalSeconds: number) => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  // Iniciar búsqueda de partida desde el celular
+  const handleStartQueue = async () => {
+    if (!channelRef.current || channelStatus !== 'CONNECTED' || !gameState.online) return;
+    setStatusBanner({ text: 'Iniciando búsqueda de partida...', type: 'info' });
+    try {
+      await channelRef.current.send({
+        type: 'broadcast',
+        event: 'START_QUEUE',
+        payload: { timestamp: Date.now() },
+      });
+    } catch {}
+  };
+
+  // Cancelar búsqueda de partida desde el celular
+  const handleCancelQueue = async () => {
+    if (!channelRef.current || channelStatus !== 'CONNECTED' || !gameState.online) return;
+    try {
+      await channelRef.current.send({
+        type: 'broadcast',
+        event: 'CANCEL_QUEUE',
+        payload: { timestamp: Date.now() },
+      });
+    } catch {}
+  };
 
   // Enviar orden de Aceptar Partida
   const handleAcceptMatch = async () => {
@@ -599,37 +651,95 @@ export default function HomePage() {
               <span>{hasAccepted ? 'Aceptada' : isAccepting ? 'Aceptando' : 'Aceptar'}</span>
             </button>
           ) : (
-            <div style={{
-              width: '190px',
-              height: '190px',
-              borderRadius: '50%',
-              background: 'radial-gradient(circle, rgba(10, 200, 185, 0.14) 0%, rgba(7, 14, 28, 0.4) 70%)',
-              border: '1px solid rgba(10, 200, 185, 0.28)',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '10px',
-              boxShadow: '0 0 40px rgba(10, 200, 185, 0.1)',
-              textAlign: 'center',
-              padding: '20px',
-            }}>
-              <span style={{ fontSize: '2.2rem', opacity: gameState.online ? 1 : 0.4 }}>
-                {gameState.phase === 'Matchmaking' ? '⏳' : gameState.online ? '🛡️' : '🔌'}
-              </span>
-              <span style={{
-                fontSize: '0.82rem',
-                fontWeight: 700,
-                color: 'var(--text-main)',
-                lineHeight: 1.35,
-              }}>
-                {!gameState.online
-                  ? 'Abre LoL Remote en tu PC'
-                  : gameState.phase === 'Matchmaking'
-                    ? 'Buscando partida...\nEl botón aparecerá aquí'
-                    : 'Listo.\nEsperando cola de partida'}
-              </span>
-            </div>
+            <button
+              onClick={
+                gameState.phase === 'Matchmaking'
+                  ? handleCancelQueue
+                  : gameState.phase === 'Lobby' && gameState.online
+                    ? handleStartQueue
+                    : undefined
+              }
+              disabled={!gameState.online || (gameState.phase !== 'Lobby' && gameState.phase !== 'Matchmaking')}
+              style={{
+                width: '205px',
+                height: '205px',
+                borderRadius: '50%',
+                background: gameState.phase === 'Lobby' && gameState.online
+                  ? 'radial-gradient(circle, rgba(10, 200, 185, 0.25) 0%, rgba(11, 22, 42, 0.85) 75%)'
+                  : 'radial-gradient(circle, rgba(10, 200, 185, 0.14) 0%, rgba(7, 14, 28, 0.45) 70%)',
+                border: gameState.phase === 'Matchmaking'
+                  ? '2px solid rgba(10, 200, 185, 0.7)'
+                  : gameState.phase === 'Lobby' && gameState.online
+                    ? '2px solid var(--hextech-gold)'
+                    : '1px solid rgba(10, 200, 185, 0.28)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+                boxShadow: gameState.phase === 'Matchmaking'
+                  ? '0 0 45px rgba(10, 200, 185, 0.28)'
+                  : '0 0 40px rgba(10, 200, 185, 0.12)',
+                textAlign: 'center',
+                padding: '20px',
+                cursor: gameState.online && (gameState.phase === 'Lobby' || gameState.phase === 'Matchmaking')
+                  ? 'pointer'
+                  : 'default',
+              }}
+            >
+              {gameState.phase === 'Matchmaking' ? (
+                <>
+                  <span style={{
+                    fontSize: '0.72rem',
+                    fontWeight: 800,
+                    letterSpacing: '1.5px',
+                    textTransform: 'uppercase',
+                    color: 'var(--hextech-blue)',
+                  }}>
+                    En Cola
+                  </span>
+                  <span style={{
+                    fontSize: '2.35rem',
+                    fontWeight: 900,
+                    color: '#ffffff',
+                    fontVariantNumeric: 'tabular-nums',
+                    letterSpacing: '1px',
+                  }}>
+                    {formatQueueTime(queueSeconds)}
+                  </span>
+                  <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                    Toca para cancelar
+                  </span>
+                </>
+              ) : gameState.phase === 'Lobby' && gameState.online ? (
+                <>
+                  <span style={{ fontSize: '2rem' }}>⚔️</span>
+                  <span style={{
+                    fontSize: '1.05rem',
+                    fontWeight: 900,
+                    letterSpacing: '1px',
+                    textTransform: 'uppercase',
+                    color: 'var(--hextech-gold-bright)',
+                  }}>
+                    Buscar Partida
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span style={{ fontSize: '2rem', opacity: gameState.online ? 1 : 0.4 }}>
+                    {gameState.online ? '🛡️' : '🔌'}
+                  </span>
+                  <span style={{
+                    fontSize: '0.84rem',
+                    fontWeight: 700,
+                    color: 'var(--text-main)',
+                    lineHeight: 1.35,
+                  }}>
+                    {!gameState.online ? 'Abre LoL Remote en tu PC' : 'Abre una sala en LoL'}
+                  </span>
+                </>
+              )}
+            </button>
           )}
 
           {/* Acceso manual discreto a Selección */}
